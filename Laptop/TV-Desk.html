@@ -32,7 +32,7 @@
 <section class="panel" id="remoteBox"><h2>Пульт с ноутбука</h2><p>Подходит для навигации по системному меню на совместимых моделях. Укажите IP самого телевизора и разрешите подключение на его экране.</p><div class="split"><input id="remoteIp" placeholder="IP телевизора" aria-label="IP телевизора"><button id="remoteConnect">Подключить пульт</button><button id="remoteClose" hidden>Отключить пульт</button></div><div id="keys" hidden><div class="dpad"><span></span><button data-key="up">↑</button><span></span><button data-key="left">←</button><button data-key="ok">OK</button><button data-key="right">→</button><span></span><button data-key="down">↓</button><span></span></div><div class="split"><button data-key="home">Home</button><button data-key="back">Назад</button></div></div><p id="remoteMsg" role="status"></p></section>
 </div></main><script>
 'use strict';const $=id=>document.getElementById(id);
-let brand='android',key='',ips=[],port=8765,s=null,draft={},baseStamp='',lastResult='',epoch=0,timer,remote=null,busyRemote=false,remotePending=false;
+let brand='android',key='',ips=[],port=8765,s=null,draft={},pinOrder=[],baseStamp='',lastResult='',epoch=0,timer,remote=null,busyRemote=false,remotePending=false;
 function msg(v,bad=false){$('notice').textContent=v;$('notice').classList.toggle('error',bad);}
 function select(b){brand=b;$('duidBox').hidden=b!=='samsung';$('sdbList').disabled=!key;
  $('sdbOutput').textContent='';$('sdbDevices').hidden=true;$('sdbRead').hidden=true;document.querySelectorAll('[data-brand]').forEach(e=>e.setAttribute('aria-pressed',String(e.dataset.brand===b)));
@@ -50,13 +50,17 @@ function rows(){
  for(const a of s.apps.filter(x=>(x.name+' '+x.id).toLowerCase().includes(q))){const tr=box.insertRow(),n=tr.insertCell(),label=document.createElement('b'),id=document.createElement('small');
  label.textContent=a.name;id.textContent=a.id;n.append(label,id);tr.insertCell().textContent=a.size==null?'—':(a.size/1048576).toLocaleString('ru',{maximumFractionDigits:1})+' МБ';
  const sel=document.createElement('select');sel.setAttribute('aria-label','Положение '+a.name);for(const [v,t] of [['show','Показывать'],['pin','В избранное'],['hide','Скрыть']])sel.add(new Option(t,v));
- sel.value=draft[a.id]||'show';sel.onchange=()=>{draft[a.id]=sel.value;buttons();};tr.insertCell().append(sel);}
+ sel.value=draft[a.id]||'show';sel.onchange=()=>{
+   pinOrder=pinOrder.filter(id=>id!==a.id);
+   if(sel.value==='pin')pinOrder.push(a.id);
+   draft[a.id]=sel.value;buttons();
+ };tr.insertCell().append(sel);}
  if(!box.childElementCount){const c=box.insertRow().insertCell();c.colSpan=3;c.textContent='Подходящих ярлыков нет.';}
 }
-function form(){const chosen=v=>s.apps.filter(a=>draft[a.id]===v).map(a=>a.id);return {title:$('title').value.trim(),...(s.profile.city!==undefined?{city:$('city').value.trim()}:{}),pins:chosen('pin'),hidden:chosen('hide')};}
-function dirty(){if(!s?.paired)return false;const p=form(),q=s.profile;return p.title!==q.title||(p.city||'')!==(q.city||'')||['pins','hidden'].some(k=>p[k].length!==q[k].length||p[k].some(i=>!q[k].includes(i)));}
+function form(){const chosen=v=>s.apps.filter(a=>draft[a.id]===v).map(a=>a.id);return {title:$('title').value.trim(),...(s.profile.city!==undefined?{city:$('city').value.trim()}:{}),pins:pinOrder.slice(),hidden:chosen('hide')};}
+function dirty(){if(!s?.paired)return false;const p=form(),q=s.profile;return p.title!==q.title||(p.city||'')!==(q.city||'')||['pins','hidden'].some(k=>p[k].length!==q[k].length||p[k].some((id,index)=>k==='pins'?id!==q.pins[index]:!q.hidden.includes(id)));}
 function buttons(){const edit=dirty();$('apply').disabled=!edit||!s.online||s.pending;$('reset').disabled=!edit||s?.pending;$('guide').disabled=!s?.online||s?.pending;}
-function fill(p){$('city').disabled=s.profile.city===undefined;$('city').value=p.city??s.profile.city??'';$('title').value=p.title;draft=Object.create(null);s.apps.forEach(a=>draft[a.id]=p.pins.includes(a.id)?'pin':p.hidden.includes(a.id)?'hide':'show');rows();buttons();}
+function fill(p){$('city').disabled=s.profile.city===undefined;$('city').value=p.city??s.profile.city??'';$('title').value=p.title;draft=Object.create(null);s.apps.forEach(a=>draft[a.id]=p.pins.includes(a.id)?'pin':p.hidden.includes(a.id)?'hide':'show');pinOrder=p.pins.filter(id=>draft[id]==='pin');rows();buttons();}
 function render(data){const prev=s;s=data.active?data:null;
  if(s&&s.brand!==brand)select(s.brand);$('backupPanel').hidden=!s?.paired;backup.refresh();
  $('deviceDuid').textContent=s?.duid?'DUID подключённого телевизора · '+s.duid:'';

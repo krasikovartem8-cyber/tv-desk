@@ -5,6 +5,7 @@ var brand=document.body.getAttribute('data-brand'),nativeMode=document.body.getA
 var key='tvdesk.02.'+brand+'.'+(nativeMode?'app':'web');
 var apps=[],extras=[],profile={title:'Мои приложения',pins:[],hidden:[]};
 var token='',endpoint='',timer=null,ack=null,attempt=0,pairing=false,ready=false;
+var catalogGeneration=0, deferredCatalog=null;
 var urls={'web.kinopoisk':'https://www.kinopoisk.ru/watch/','web.youtube':'https://www.youtube.com/','web.rutube':'https://rutube.ru/','web.vkvideo':'https://vkvideo.ru/'};
 var lgDefaults=[['com.685631.3411','Кинопоиск'],['youtube.leanback.v4','YouTube'],['netflix','Netflix'],['amazon','Prime Video'],['com.webos.app.browser','Браузер LG']];
 function msg(s){$('message').textContent=s;}
@@ -64,23 +65,41 @@ function launch(a){
   }catch(e){fail(e);}
 }
 function discover(onReady){
-  var finished=false,timeout=setTimeout(function(){if(!finished){msg('Система ТВ не вернула весь каталог. Настройка и обслуживание доступны.');done();}},6500);
+  var generation=++catalogGeneration,finished=false;
+  var timeout=setTimeout(function(){
+    if(generation!==catalogGeneration)return;
+    msg('Система ТВ не вернула весь каталог. Настройка и обслуживание доступны.');
+    if(brand==='lg'&&nativeMode)apps=foundApps();
+    done();
+  },6500);
   function done(){if(finished)return;finished=true;clearTimeout(timeout);onReady();}
+  function publish(catalog){
+    if(generation!==catalogGeneration)return;
+    if(!finished){apps=catalog;done();return;}
+    // The laptop must see the same catalog throughout a paired session.
+    function refresh(){
+      if(generation!==catalogGeneration)return;
+      apps=catalog;onReady();msg('Каталог приложений обновлён.');
+    }
+    if(token||pairing)deferredCatalog=refresh;
+    else refresh();
+  }
   if(!nativeMode){apps=[{id:'web.kinopoisk',name:'Кинопоиск'},{id:'web.youtube',name:'YouTube'},{id:'web.rutube',name:'RUTUBE'},{id:'web.vkvideo',name:'VK Видео'}];done();return;}
   if(brand==='samsung'){
     try{var tm=window.tizen.application;
       tm.getAppsInfo(function(results){
         var own=tm.getCurrentApplication().appInfo.id;
-        apps=results.filter(function(a){return a.id!==own&&a.show!==false&&/^[\w.:-]{1,160}$/.test(a.id);}).slice(0,1024).map(function(a){
+        var catalog=results.filter(function(a){return a.id!==own&&a.show!==false&&/^[\w.:-]{1,160}$/.test(a.id);}).slice(0,1024).map(function(a){
           var size=null;try{if(a.size>0)size=a.size;}catch(e){}
           return {id:a.id,name:String(a.name||a.id).slice(0,160),size:size};
-        });apps.sort(function(a,b){return a.name.localeCompare(b.name);});done();
+        });catalog.sort(function(a,b){return a.name.localeCompare(b.name);});publish(catalog);
       },function(e){fail(e);done();});
     }catch(e){fail(e);done();}return;
   }
   var choices=lgDefaults.slice();extras.forEach(function(id){if(!choices.some(function(a){return a[0]===id;}))choices.push([id,id]);});
   var remaining=choices.length;var found={};
-  function finish(){if(--remaining===0){apps=choices.filter(function(x){return found[x[0]];}).map(function(x){return {id:x[0],name:x[1]};});done();}}
+  function foundApps(){return choices.filter(function(x){return found[x[0]];}).map(function(x){return {id:x[0],name:x[1]};});}
+  function finish(){if(--remaining===0)publish(foundApps());}
   choices.forEach(function(x){lg('getAppLoadStatus',{appId:x[0]},function(r){if(r.exist)found[x[0]]=true;finish();},finish);});
 }
 function base(){
@@ -100,9 +119,12 @@ function req(route,data,callback){
     xhr.send(JSON.stringify(data));
   }catch(e){callback(0,{error:e.message});}
 }
+function flushCatalog(){
+  if(deferredCatalog){var refresh=deferredCatalog;deferredCatalog=null;refresh();}
+}
 function closeLocal(s){
   attempt++;clearTimeout(timer);ack=null;token='';pairing=false;display('leave',false);$('pair').disabled=false;
-  msg(s);
+  flushCatalog();msg(s);
 }
 function sync(g){
   if(g!==attempt||!token)return;
@@ -132,7 +154,7 @@ $('pair').onclick=function(){
   var g=++attempt;pairing=true;$('pair').disabled=true;
   req('join',{brand:brand,mode:nativeMode?'native':'browser',pin:pin,apps:apps,profile:clean(profile),environment:systemInfo(),duid:tvDuid()},function(status,r){
     if(g!==attempt)return;pairing=false;$('pair').disabled=false;
-    if(status!==200||!r.token){msg(r.error||'ТВ не подключён');return;}
+    if(status!==200||!r.token){flushCatalog();msg(r.error||'ТВ не подключён');return;}
     token=r.token;ack=null;$('pin').value='';display('service',false);display('leave',true);$('leave').focus();
     msg('Ноутбук подключён. Сеанс открыт на 15 минут.');sync(g);
   });
