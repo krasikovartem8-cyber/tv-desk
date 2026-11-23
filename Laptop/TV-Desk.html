@@ -21,7 +21,7 @@
 <label>Заголовок на ТВ <input id="title" maxlength="48"></label><label>Город на экране TV Desk <input id="city" maxlength="80" placeholder="Например, Москва"></label><div class="split"><input id="search" type="search" placeholder="Найти ярлык" aria-label="Найти ярлык"><button id="export">Сохранить профиль в файл</button><label class="button">Загрузить профиль<input id="import" type="file" accept=".json"></label></div>
 <div class="table"><table><thead><tr><th>Ярлык</th><th>Размер</th><th>На экране TV Desk</th></tr></thead><tbody id="rows"></tbody></table></div>
 <div class="split"><button id="apply" class="primary">Применить на ТВ</button><button id="reset">Отменить правки</button></div></section>
-<section class="panel" id="backupPanel"><h2>Копия перед обновлением</h2><p id="envNow"></p>
+<section class="panel" id="backupPanel"><h2>Копия перед обновлением</h2><p id="initialBackup" role="status"></p><p id="envNow"></p>
 <p>Сохраните файл на ноутбуке или флешке. Он содержит текущий профиль TV Desk, названия доступных приложений и системные параметры для сверки. После сброса вход в аккаунты выполняет владелец через меню ТВ или код сервиса.</p>
 <div class="actions split"><button id="backupSave">Сохранить копию ТВ</button><label class="upload button">Сравнить с копией<input type="file" id="backupLoad" accept=".json,application/json" style="position:absolute;width:1px;height:1px;clip-path:inset(50%)"></label>
 <button id="backupRestore" hidden>Перенести профиль в редактор</button></div><p id="backupStatus" role="status"></p><div id="backupReport"></div></section>
@@ -63,6 +63,7 @@ function buttons(){const edit=dirty();$('apply').disabled=!edit||!s.online||s.pe
 function fill(p){$('city').disabled=s.profile.city===undefined;$('city').value=p.city??s.profile.city??'';$('title').value=p.title;draft=Object.create(null);s.apps.forEach(a=>draft[a.id]=p.pins.includes(a.id)?'pin':p.hidden.includes(a.id)?'hide':'show');pinOrder=p.pins.filter(id=>draft[id]==='pin');rows();buttons();}
 function render(data){const prev=s;s=data.active?data:null;
  if(s&&s.brand!==brand)select(s.brand);$('backupPanel').hidden=!s?.paired;backup.refresh();
+ $('initialBackup').textContent=s?.backupMessage||'';
  $('deviceDuid').textContent=s?.duid?'DUID подключённого телевизора · '+s.duid:'';
  $('start').hidden=!!s;$('end').hidden=!s;$('pairBox').hidden=!s||s.paired;$('editor').hidden=!s?.paired;$('guide').hidden=!s?.paired;
  if(!s){$('connection').textContent='Сеанс закрыт';baseStamp='';lastResult='';if(prev)msg('Сеанс завершён.');return;}

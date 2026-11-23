@@ -5,7 +5,7 @@ var brand=document.body.getAttribute('data-brand'),nativeMode=document.body.getA
 var key='tvdesk.02.'+brand+'.'+(nativeMode?'app':'web');
 var apps=[],extras=[],profile={title:'Мои приложения',pins:[],hidden:[]};
 var token='',endpoint='',timer=null,ack=null,attempt=0,pairing=false,ready=false;
-var catalogGeneration=0, deferredCatalog=null;
+var catalogComplete=false,catalogGeneration=0, deferredCatalog=null;
 var urls={'web.kinopoisk':'https://www.kinopoisk.ru/watch/','web.youtube':'https://www.youtube.com/','web.rutube':'https://rutube.ru/','web.vkvideo':'https://vkvideo.ru/'};
 var lgDefaults=[['com.685631.3411','Кинопоиск'],['youtube.leanback.v4','YouTube'],['netflix','Netflix'],['amazon','Prime Video'],['com.webos.app.browser','Браузер LG']];
 function msg(s){$('message').textContent=s;}
@@ -89,6 +89,7 @@ function discover(onReady){
     try{var tm=window.tizen.application;
       tm.getAppsInfo(function(results){
         var own=tm.getCurrentApplication().appInfo.id;
+        catalogComplete=true;
         var catalog=results.filter(function(a){return a.id!==own&&a.show!==false&&/^[\w.:-]{1,160}$/.test(a.id);}).slice(0,1024).map(function(a){
           var size=null;try{if(a.size>0)size=a.size;}catch(e){}
           return {id:a.id,name:String(a.name||a.id).slice(0,160),size:size};
@@ -184,17 +185,40 @@ try{var stored=JSON.parse(localStorage.getItem(key+'.ids')||'[]');if(Array.isArr
 discover(function(){try{profile=clean(JSON.parse(localStorage.getItem(key)||'{}'));}catch(e){}ready=true;render();});
 if(nativeMode&&brand==='samsung'){
   var mounts=null,scanning=false;
+  function saveUsb(label){
+    var stamp=new Date().toISOString();
+    var name='TV-Desk-samsung-'+stamp.replace(/[:.]/g,'-')+'-'+Math.random().toString(36).slice(2)+'.json';
+    var snapshot=JSON.stringify({format:'tvdesk-backup-1',brand:'samsung',mode:'native',
+      created:stamp,profile:clean(profile),environment:systemInfo(),
+      apps:apps.map(function(app){return {id:app.id,name:app.name};})},null,2);
+    function failed(){msg('Копия не записана. Проверьте свободное место и доступ на запись или сохраните копию с ноутбука.');}
+    window.tizen.filesystem.resolve(label,function(dir){
+      try{
+        var tmp=dir.createFile(name+'.part');
+        tmp.openStream('w',function(stream){
+          try{
+            try{stream.write(snapshot);}finally{stream.close();}
+            dir.moveTo(tmp.fullPath,dir.fullPath+'/'+name,false,function(){msg('Копия на USB: '+name);},failed);
+          }catch(e){failed();}
+        },failed,'UTF-8');
+      }catch(e){failed();}
+    },failed,'rw');
+  }
   function scanUSB(){
-    if(scanning||document.hidden||token)return;
+    if(scanning||document.hidden||token||!ready)return;
     try{
       scanning=true;window.tizen.filesystem.listStorages(function(volumes){
         scanning=false;var next={};
         volumes.forEach(function(v){
           if(v.type!=='EXTERNAL'||v.state!=='MOUNTED')return;
           next[v.label]=true;
-          if(mounts&&!mounts[v.label]){
+          if(!mounts||!mounts[v.label]){
             window.tizen.filesystem.resolve(v.label+'/TV-DESK.SERVICE',function(f){
-              if(f.isFile&&!document.hidden&&!token)openSetup();
+              if(f.isFile&&!document.hidden&&!token){
+                openSetup();
+                if(!catalogComplete){msg('Каталог ещё не получен. Дождитесь списка и вставьте флешку повторно.');return;}
+                try{saveUsb(v.label);}catch(e){msg('Запись копии на USB недоступна.');}
+              }
             },function(){},'r');
           }
         });mounts=next;

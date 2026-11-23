@@ -1,4 +1,5 @@
 """TV Desk. Local operator panel and LAN pairing for webOS/Tizen clients."""
+from datetime import datetime, timezone
 import argparse
 import hmac
 import ipaddress
@@ -16,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
+BACKUP_DIR = ROOT.parent / "TV-Desk-Backups"
 BRANDS = {"lg": "LG", "samsung": "Samsung"}
 ID = re.compile(r"[A-Za-z0-9._:-]{1,160}\Z")
 lock = threading.Lock()
@@ -71,6 +73,26 @@ def addresses():
     except OSError:
         return []
 
+def save_initial_profile(brand, mode, apps, profile, environment):
+    now = datetime.now(timezone.utc)
+    directory = BACKUP_DIR
+    name = f"{brand}-{mode}-{now:%Y%m%d-%H%M%SZ}-{secrets.token_hex(6)}.json"
+    path = directory / name
+    snapshot = {"format": "tvdesk-backup-1", "brand": brand, "mode": mode,
+                "created": now.isoformat(), "apps": apps, "environment": environment,
+                "profile": {"city": "", **profile}}
+    directory.mkdir(exist_ok=True)
+    with path.open("x", encoding="utf-8") as output:
+        try:
+            json.dump(snapshot, output, ensure_ascii=False, indent=2)
+            output.flush()
+        except OSError:
+            output.close()
+            path.unlink(missing_ok=True)
+            raise
+    return "Исходная копия: " + str(path)
+
+
 def process(op, data):
     global session
     now = time.monotonic()
@@ -84,12 +106,12 @@ def process(op, data):
             require(not s, "Сначала завершите текущий сеанс", 409)
             session = {"id":secrets.token_urlsafe(18), "brand":brand, "pin":"%08d" % secrets.randbelow(10**8),
                        "until":now+180, "bad":0, "token":"", "apps":[], "profile":None, "mode":"",
-                       "environment":{}, "duid":"", "peer":"", "last":0, "seq":0, "job":None, "result":None}
+                       "backupMessage":"", "environment":{}, "duid":"", "peer":"", "last":0, "seq":0, "job":None, "result":None}
             return {"ok":True}
         if op == "status":
             if not s:
                 return {"active":False}
-            return {**{k:s[k] for k in ("id","brand","pin","apps","profile","mode","seq","result","peer","environment","duid")},
+            return {**{k:s[k] for k in ("id","brand","pin","apps","profile","mode","seq","result","peer","environment","duid","backupMessage")},
                     "active":True, "paired":bool(s["token"]), "online":s["last"]>now-12 and bool(s["token"]),
                     "pending":bool(s["job"]), "seconds":max(0,int(s["until"]-now))}
         require(s, "Сеанс завершён. Откройте новый сеанс на ноутбуке.", 410)
@@ -110,6 +132,10 @@ def process(op, data):
                 s["environment"]={k:context[k] for k in ("language","zone","localeRegion","clock") if safe_text(context.get(k),100)}
             if s["brand"]=="samsung" and data["mode"]=="native" and safe_text(data.get("duid"),160):
                 s["duid"]=data["duid"]
+            try:
+                s["backupMessage"] = save_initial_profile(s["brand"], data["mode"], apps, profile, s["environment"])
+            except OSError:
+                s["backupMessage"] = "Автокопия не записана. До изменений нажмите «Сохранить копию ТВ»."
             s.update(peer=data["_peer"],token=secrets.token_urlsafe(32),pin="",until=now+900,last=now,apps=apps,profile=profile,mode=data["mode"])
             return {"token":s["token"]}
         if op in ("sync","leave"):
@@ -220,7 +246,9 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--port",type=int,default=8765)
     parser.add_argument("--no-browser",action="store_true")
+    parser.add_argument("--backup-dir", type=Path, default=BACKUP_DIR)
     args=parser.parse_args()
+    BACKUP_DIR = args.backup_dir.resolve()
     try:
         with ThreadingHTTPServer(("0.0.0.0",args.port),Handler) as server:
             front="http://127.0.0.1:"+str(server.server_port)

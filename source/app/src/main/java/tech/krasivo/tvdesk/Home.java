@@ -21,12 +21,12 @@ import org.json.JSONObject;
 import java.util.*;
 
 public final class Home extends Activity {
-    private static final int ACCESS = 71, DISCOVER = 72, EXTERNAL = 73;
+    private static final int ACCESS = 71, DISCOVER = 72, EXTERNAL = 73, BACKUP_FOLDER = 74;
     private static final int DARK = 0xff112621, CARD = 0xff25413a, MINT = 0xffa5f4c7;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private Apps apps;
     private boolean servicePage, visible, external;
-    private boolean wasMounted;
+    private boolean wasMounted, savingUsb;
     private String status = "Сеанс закрыт";
     private TextView statusView;
     private LinearLayout body;
@@ -119,7 +119,7 @@ public final class Home extends Activity {
             add("Сделать ТВ видимым для сопряжения",this::discover);
             add("Привязать сервисную флешку",this::bindUsb);
             if (apps.prefs.contains("usb")) add("Отвязать флешку",()->{
-                apps.prefs.edit().remove("usb").apply(); wasMounted=false; note("Привязка удалена");
+                forgetFolder(); apps.prefs.edit().remove("usb").apply(); wasMounted=false; note("Привязка удалена");
                 render();
             });
             add("Выбрать домашний экран Android",()->openSystem(new Intent(Settings.ACTION_HOME_SETTINGS)));
@@ -143,6 +143,21 @@ public final class Home extends Activity {
     @Override protected void onActivityResult(int code,int result,Intent data) {
         super.onActivityResult(code,result,data);
         if(code==EXTERNAL) external=false;
+        if(code==BACKUP_FOLDER){
+            external=false;
+            if(result!=RESULT_OK || data==null){note("Папка не выбрана. Для автокопии повторите привязку.");return;}
+            Uri tree=data.getData();
+            String volume=apps.prefs.getString("usb","");
+            try{
+                if(!UsbBackup.onVolume(tree,volume))throw new IllegalArgumentException("Выберите папку именно на привязанной флешке");
+                int flags=Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                getContentResolver().takePersistableUriPermission(tree,flags);
+                String old=apps.prefs.getString("backupTree","");
+                if(!old.equals(tree.toString()))forgetFolder();
+                apps.prefs.edit().putString("backupTree",tree.toString()).apply();
+                saveUsb(false);
+            }catch(RuntimeException e){note("Автокопия не настроена. "+e.getMessage());}
+        }
     }
     private boolean permitted(String p) { return Build.VERSION.SDK_INT<31 || checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED; }
     private void startLink() {
@@ -187,6 +202,8 @@ public final class Home extends Activity {
     JSONObject command(Link s,JSONObject request, Apps inventory) throws Exception {
         if(s!=link)throw new IllegalStateException("Сеанс завершён");
         if(!visible)throw new IllegalStateException("Вернитесь в TV Desk кнопкой «Назад» на пульте");
+        if(savingUsb && !"state".equals(request.getString("op")))
+            throw new IllegalStateException("Дождитесь завершения копирования на USB");
         switch(request.getString("op")){
             case "state": return inventory.state();
             case "profile": inventory.apply(request);apps.load();render();return inventory.state();
@@ -246,14 +263,53 @@ public final class Home extends Activity {
         String[] names=new String[found.size()];
         for(int i=0;i<names.length;i++)names[i]=found.get(i).getDescription(this)+" · "+found.get(i).getUuid();
         new AlertDialog.Builder(this).setTitle("Какую флешку использовать для настройки?").setItems(names,(d,i)->{
-            apps.prefs.edit().putString("usb",found.get(i).getUuid()).apply();wasMounted=true;
-            status="Флешка привязана. Оставьте TV Desk на экране и вставьте её повторно.";render();
+            String uuid=found.get(i).getUuid();
+            if(!uuid.equals(apps.prefs.getString("usb","")))forgetFolder();
+            apps.prefs.edit().putString("usb",uuid).apply();wasMounted=true;
+            try{
+                external=true;
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
+                              Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),BACKUP_FOLDER);
+            }catch(ActivityNotFoundException e){external=false;note("На ТВ нет выбора папки. Сохраните копию через панель ноутбука.");}
         }).show();
+    }
+    private void forgetFolder(){
+        String tree=apps.prefs.getString("backupTree",null);
+        if(tree!=null){
+            try{getContentResolver().releasePersistableUriPermission(Uri.parse(tree),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);}catch(SecurityException ignored){}
+            apps.prefs.edit().remove("backupTree").apply();
+        }
+    }
+    private void saveUsb(boolean connect){
+        String folder=apps.prefs.getString("backupTree",null);
+        if(folder==null){
+            note("Для автокопии повторите привязку флешки и выберите на ней папку.");
+            if(connect && link==null)startLink();
+            return;
+        }
+        if(savingUsb)return;
+        savingUsb=true;
+        note("Сохраняю приложения на USB. Оставьте TV Desk открытым и дождитесь результата.");
+        Apps inventory=new Apps(this);
+        new Thread(()->{
+            String result;
+            try{result="Копия на USB проверена: "+UsbBackup.save(inventory,Uri.parse(folder));}
+            catch(Exception e){result="Копия не записана. Проверьте место и доступ к папке: "+e.getMessage();}
+            final String message=result;
+            ui.post(()->{
+                savingUsb=false;
+                if(isDestroyed() || isFinishing())return;
+                if(connect && visible && link==null && boundPresent())startLink();
+                note(message);
+            });
+        },"tvdesk-usb-backup").start();
     }
     private final Runnable watchUsb=new Runnable(){public void run(){
         if(!visible)return;
         boolean mounted=boundPresent(),arrived=mounted && !wasMounted;wasMounted=mounted;
-        if(arrived && link==null)startLink();
+        if(arrived)saveUsb(true);
         ui.postDelayed(this,1800);
     }};
 }
